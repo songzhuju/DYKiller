@@ -1,0 +1,73 @@
+name: Build DYYY packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [default, rootless, roothide]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract DYYY source archive
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile
+          archive = pathlib.Path("DYYY-3.0-1.zip")
+          destination = pathlib.Path("dyyy-src").resolve()
+          if not archive.is_file():
+              raise SystemExit("DYYY-3.0-1.zip was not found in the repository root")
+          with zipfile.ZipFile(archive) as z:
+              for info in z.infolist():
+                  name = info.filename.replace("\\", "/")
+                  target = (destination / name).resolve()
+                  if target != destination and destination not in target.parents:
+                      raise SystemExit(f"Unsafe archive path: {info.filename}")
+                  if info.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                  else:
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(z.read(info))
+          PY
+          test -f dyyy-src/DYYY-3.0/Makefile
+
+      - name: Set up Theos
+        uses: huami1314/theos-action@main
+
+      - name: Build package
+        working-directory: dyyy-src/DYYY-3.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          if [ "${{ matrix.scheme }}" = "default" ]; then
+            make package FINALPACKAGE=1
+          else
+            make package SCHEME="${{ matrix.scheme }}" FINALPACKAGE=1
+          fi
+          shopt -s nullglob
+          packages=(packages/*.deb)
+          if [ ${#packages[@]} -eq 0 ]; then
+            echo "No .deb package was produced"
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            cp "$package" "$GITHUB_WORKSPACE/artifacts/DYYY-${{ matrix.scheme }}-$(basename "$package")"
+          done
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DYYY-${{ matrix.scheme }}
+          path: artifacts/*.deb
+          if-no-files-found: error
+          retention-days: 14
