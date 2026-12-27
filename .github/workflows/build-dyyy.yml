@@ -8,11 +8,9 @@ permissions:
 
 jobs:
   build:
+    # Use one runner and build schemes sequentially to avoid three macOS
+    # runners competing for the repository's available runner capacity.
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        scheme: [default, rootless, roothide]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,54 +18,86 @@ jobs:
       - name: Extract DYYY source archive
         shell: bash
         run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import pathlib, zipfile
+          import pathlib
+          import zipfile
+          from pathlib import PurePosixPath
+
           archive = pathlib.Path("DYYY-3.0-1.zip")
           destination = pathlib.Path("dyyy-src").resolve()
+
           if not archive.is_file():
               raise SystemExit("DYYY-3.0-1.zip was not found in the repository root")
+
           with zipfile.ZipFile(archive) as z:
               for info in z.infolist():
-                  name = info.filename.replace("\\", "/")
-                  target = (destination / name).resolve()
+                  # The archive's embedded GitHub metadata is not needed for
+                  # compilation. Ignore it entirely: this also avoids a
+                  # file/directory name collision in the supplied ZIP.
+                  name = info.filename.replace("\\\\", "/").strip("/")
+                  if not name:
+                      continue
+                  parts = PurePosixPath(name).parts
+                  if ".github" in parts:
+                      continue
+                  if any(part in ("", ".", "..") for part in parts):
+                      raise SystemExit(f"Unsafe archive path: {info.filename}")
+
+                  target = destination.joinpath(*parts).resolve()
                   if target != destination and destination not in target.parents:
                       raise SystemExit(f"Unsafe archive path: {info.filename}")
+
                   if info.is_dir():
                       target.mkdir(parents=True, exist_ok=True)
                   else:
                       target.parent.mkdir(parents=True, exist_ok=True)
                       target.write_bytes(z.read(info))
+
+          source = destination / "DYYY-3.0"
+          if not (source / "Makefile").is_file():
+              raise SystemExit("DYYY-3.0/Makefile not found after extraction")
+          print(f"DYYY source extracted to: {source}")
           PY
-          test -f dyyy-src/DYYY-3.0/Makefile
 
       - name: Set up Theos
         uses: huami1314/theos-action@main
 
-      - name: Build package
+      - name: Build all package schemes
         working-directory: dyyy-src/DYYY-3.0
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          if [ "${{ matrix.scheme }}" = "default" ]; then
-            make package FINALPACKAGE=1
-          else
-            make package SCHEME="${{ matrix.scheme }}" FINALPACKAGE=1
-          fi
-          shopt -s nullglob
-          packages=(packages/*.deb)
-          if [ ${#packages[@]} -eq 0 ]; then
-            echo "No .deb package was produced"
-            exit 1
-          fi
-          for package in "${packages[@]}"; do
-            cp "$package" "$GITHUB_WORKSPACE/artifacts/DYYY-${{ matrix.scheme }}-$(basename "$package")"
+          output="$GITHUB_WORKSPACE/artifacts"
+          mkdir -p "$output"
+
+          for scheme in default rootless roothide; do
+            echo "::group::Building DYYY ($scheme)"
+            make clean || true
+
+            if [ "$scheme" = "default" ]; then
+              make package FINALPACKAGE=1
+            else
+              make package SCHEME="$scheme" FINALPACKAGE=1
+            fi
+
+            shopt -s nullglob
+            packages=(packages/*.deb)
+            if [ ${#packages[@]} -eq 0 ]; then
+              echo "No .deb package was produced for scheme: $scheme"
+              exit 1
+            fi
+
+            for package in "${packages[@]}"; do
+              cp "$package" "$output/DYYY-$scheme-$(basename "$package")"
+            done
+            echo "::endgroup::"
           done
 
-      - name: Upload package
+      - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: DYYY-${{ matrix.scheme }}
+          name: DYYY-packages
           path: artifacts/*.deb
           if-no-files-found: error
           retention-days: 14
