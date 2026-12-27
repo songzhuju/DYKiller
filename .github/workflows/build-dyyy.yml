@@ -35,7 +35,7 @@ jobs:
                   # The archive's embedded GitHub metadata is not needed for
                   # compilation. Ignore it entirely: this also avoids a
                   # file/directory name collision in the supplied ZIP.
-                  name = info.filename.replace("\\\\", "/").strip("/")
+                  name = info.filename.replace("\\", "/").strip("/")
                   if not name:
                       continue
                   parts = PurePosixPath(name).parts
@@ -74,6 +74,7 @@ jobs:
           for scheme in default rootless roothide; do
             echo "::group::Building DYYY ($scheme)"
             make clean || true
+            rm -f packages/*.deb
 
             if [ "$scheme" = "default" ]; then
               make package FINALPACKAGE=1
