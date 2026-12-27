@@ -2,6 +2,10 @@ name: Build DYYY packages
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'DYYY-3.0-1.zip'
+      - '.github/workflows/build-dyyy.yml'
 
 permissions:
   contents: read
